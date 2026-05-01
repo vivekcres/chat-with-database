@@ -1,8 +1,12 @@
 """Main entry point for the text2sql API."""
 
 # Load .env before any app imports that read os.getenv at module level
+import os
+from pathlib import Path
 from dotenv import load_dotenv
-load_dotenv()
+
+env_path = Path(__file__).resolve().parent.parent / ".env"
+load_dotenv(dotenv_path=env_path)
 
 from api.app_factory import create_app  # pylint: disable=wrong-import-position
 

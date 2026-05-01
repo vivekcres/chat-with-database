@@ -47,22 +47,18 @@ templates = Jinja2Templates(
 
 templates.env.globals["google_tag_manager_id"] = os.getenv("GOOGLE_TAG_MANAGER_ID")
 
-GOOGLE_AUTH = bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET"))
-GITHUB_AUTH = bool(os.getenv("GITHUB_CLIENT_ID") and os.getenv("GITHUB_CLIENT_SECRET"))
-EMAIL_AUTH = bool(os.getenv("EMAIL_AUTH_ENABLED", "").lower() in ["true", "1", "yes", "on"])
-
-# ---- Authentication Configuration Helpers ----
 def _is_email_auth_enabled() -> bool:
     """Check if email authentication is enabled via environment variable."""
-    return EMAIL_AUTH or not (GOOGLE_AUTH or GITHUB_AUTH)
+    email_auth = bool(os.getenv("EMAIL_AUTH_ENABLED", "").lower() in ["true", "1", "yes", "on"])
+    return email_auth or not (_is_google_auth_enabled() or _is_github_auth_enabled())
 
 def _is_google_auth_enabled() -> bool:
     """Check if Google OAuth is enabled via environment variables."""
-    return GOOGLE_AUTH
+    return bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET"))
 
 def _is_github_auth_enabled() -> bool:
     """Check if GitHub OAuth is enabled via environment variables."""
-    return GITHUB_AUTH
+    return bool(os.getenv("GITHUB_CLIENT_ID") and os.getenv("GITHUB_CLIENT_SECRET"))
 
 def _get_auth_config() -> dict:
     """Get authentication configuration for templates."""
@@ -654,6 +650,7 @@ async def dev_login(request: Request, token: str) -> RedirectResponse:
         max_age=60 * 60 * 24 * 365,
         path="/",
     )
+    response.delete_cookie("qw_logged_out", path="/")
     return response
 
 
@@ -682,9 +679,15 @@ async def auth_status(request: Request) -> JSONResponse:
 
     # Dev convenience: when no OAuth provider is configured and we're not in
     # production, auto-create a local user/token so the UI can be used without
-    # any manual sign-in flow.
+    # any manual sign-in flow. Respect an explicit logout marker so the user can
+    # actually log out during dev.
     app_env = os.getenv("APP_ENV", "development").lower()
-    if app_env != "production" and not (_is_google_auth_enabled() or _is_github_auth_enabled()):
+    explicitly_logged_out = request.cookies.get("qw_logged_out") == "1"
+    if (
+        not explicitly_logged_out
+        and app_env != "production"
+        and not (_is_google_auth_enabled() or _is_github_auth_enabled())
+    ):
         api_token = secrets.token_urlsafe(32)
         try:
             await ensure_user_in_organizations(
@@ -747,6 +750,16 @@ async def logout(request: Request):
         if api_token:
             response.delete_cookie("api_token")
             await delete_user_token(api_token)
+        # Mark the user as explicitly logged out so the dev auto-login in
+        # /auth-status doesn't immediately re-create a session.
+        response.set_cookie(
+            key="qw_logged_out",
+            value="1",
+            httponly=False,
+            samesite="lax",
+            max_age=60 * 60 * 24 * 365,
+            path="/",
+        )
         return response
 
     # For POST requests, return JSON
@@ -755,6 +768,14 @@ async def logout(request: Request):
     if api_token:
         response.delete_cookie("api_token")
         await delete_user_token(api_token)
+    response.set_cookie(
+        key="qw_logged_out",
+        value="1",
+        httponly=False,
+        samesite="lax",
+        max_age=60 * 60 * 24 * 365,
+        path="/",
+    )
     return response
 
 # ---- Hook for app factory ----
